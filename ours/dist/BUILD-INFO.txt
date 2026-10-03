@@ -1,0 +1,5 @@
+mpqextractor: 5d7adf5-dirty on branch ours
+stormlib:     d175bb3 (Ralle/StormLib.git @ relax-sector-size-check)
+needs:        libstdc++.so.6 libgcc_s.so.1 libc.so.6 libm.so.6 /lib64/ld-linux-x86-64.so.2 
+built:        2026-10-03T18:35Z
+sha256:       4efb717a88b4083546fa8448caa84e48f5e7c5a791dbe6c99c026ab98aca0bd3

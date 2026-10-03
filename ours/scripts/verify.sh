@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Verify dist/MPQExtractor against tests/samples/*.w3[xm] in a clean bookworm container.
+# Usage: scripts/verify.sh [baseline-binary]   (baseline default: work/MPQExtractor.baseline-c91595a)
+#  - every sample must yield a war3map.w3i
+#  - output on every sample must match the baseline's wherever the baseline works
+#  - two extraction runs must be byte-identical (determinism)
+set -euo pipefail
+cd "$(dirname "$0")/.."   # = ours/
+BASE="${1:-work/MPQExtractor.baseline-c91595a}"
+cp "$BASE" /tmp/.mpqx-baseline.$$ 2>/dev/null || true
+docker run --rm -v "$PWD:/w:ro" -v "/tmp/.mpqx-baseline.$$:/baseline:ro" debian:bookworm-slim bash -c '
+new=/w/dist/MPQExtractor; fail=0; regress=0; fixed=0
+for f in /w/tests/samples/*.w3?; do
+  rm -rf /t; mkdir -p /t/n /t/b
+  $new -e war3map.w3i -o /t/n "$f" >/dev/null 2>&1; n=$(stat -c %s /t/n/war3map.w3i 2>/dev/null || echo 0)
+  /baseline -e war3map.w3i -o /t/b "$f" >/dev/null 2>&1; b=$(stat -c %s /t/b/war3map.w3i 2>/dev/null || echo 0)
+  [ "$n" -gt 100 ] || { echo "FAIL (new): $(basename $f)"; fail=$((fail+1)); }
+  [ "$b" -gt 100 ] && [ "$n" != "$b" ] && { echo "REGRESSION (differs from baseline): $(basename $f)"; regress=$((regress+1)); }
+  [ "$b" -le 100 ] && [ "$n" -gt 100 ] && fixed=$((fixed+1))
+done
+echo "samples: $(ls /w/tests/samples/*.w3? | wc -l)   extract failures: $fail   regressions vs baseline: $regress   fixed vs baseline: $fixed"
+f=$(ls /w/tests/samples/fixture-*.w3x | head -1)
+for r in 1 2; do rm -rf /d$r; $new --extract "*" --lowercase --fullpath --dest /d$r "$f" >/dev/null 2>&1; done
+diff -rq /d1 /d2 >/dev/null && echo "determinism: two runs identical ($(find /d1 -type f | wc -l) files)" || { echo "determinism: DIFFERS"; fail=$((fail+1)); }
+exit $((fail + regress))'
+rc=$?; rm -f /tmp/.mpqx-baseline.$$; exit $rc

@@ -1,0 +1,17 @@
+# EpicWar map ids whose archives have a sector size shift of 0 (rejected by StormLib before PR #455).
+# Uploaded 2007-2012, mostly written by map optimizer tools. Files go to tests/samples/ (gitignored).
+17124  opt-Special Forces
+17125  opt-Special Forces
+17126  opt-Special Forces
+17129  opt-Special Forces v1.2
+215759 opt-BNS
+215760 BNS
+215761 BNS
+215762 BNS2.0
+215764 BNS2.0Final
+215768 BNS2.0Final
+215769 BNS2.0Final
+34502  opt-Line Tower Wars Blood 5.2
+34503  opt-Line Tower Wars Blood 5.2
+56426  Undead Assault OPTIM~3
+68030  opt-The New Error Esp 1 Demo
