@@ -20,6 +20,17 @@ ours/scripts/verify.sh    # check it against ours/tests/samples and a baseline b
 ours/scripts/install.sh   # copy it into every project in ours/consumers.txt (no commits there)
 ```
 
+## Status of StormLib#455 (2026-10-04)
+
+The maintainer replaced our PR with his own commit `744ec1d` ("Fixed opening MPQs with zero size shift"): the same
+one-line change (plus a test), but on his work branch `LZ_EncryptedMapSupport_W3XD` (9 commits ahead of `master`,
+adds support for encrypted w3xe maps), not on `master` yet. #455 is still open. We built MPQExtractor against that
+branch to check: identical results to ours on 20 maps (the 15 shift-0 ones work, the 5 tampered ones still fail),
+so tracking it gains nothing yet. **When it reaches `master`:** point `.gitmodules` at
+`ladislav-zezula/StormLib` `master`, update the submodule, rebuild, verify, install, and send Kanma a
+"Update StormLib submodule" PR like #26. Delete `Ralle/StormLib` branch `relax-sector-size-check` and the
+`test-map-bns` release on the fork once nothing needs them.
+
 ## Workflow
 
 - **New StormLib fix:** commit it in `StormLib/` on a branch of `Ralle/StormLib`, open the upstream PR from that
