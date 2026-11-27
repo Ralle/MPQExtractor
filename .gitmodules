@@ -1,7 +1,7 @@
 [submodule "StormLib"]
 	path = StormLib
 	url = https://github.com/Ralle/StormLib.git
-	branch = relax-sector-size-check
+	branch = ours
 [submodule "dirent"]
 	path = dirent
 	url = https://github.com/tronkko/dirent.git
