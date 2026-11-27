@@ -1,5 +1,5 @@
-mpqextractor: ef1b34b on branch ours
-stormlib:     d175bb3 (Ralle/StormLib.git @ relax-sector-size-check)
+mpqextractor: 159155b on branch ours
+stormlib:     18a171b (Ralle/StormLib.git @ ours)
 needs:        libstdc++.so.6 libgcc_s.so.1 libc.so.6 libm.so.6 /lib64/ld-linux-x86-64.so.2 
-built:        2026-11-27T09:25Z
-sha256:       4113a41684004e685edc9259d0ccbe177efcd9d411623df531606d6c072e8a1a
+built:        2026-11-27T13:41Z
+sha256:       c02f0839942672330b00fa1734db8b1bcf15786d757744d4eda39fb8f64f7499
