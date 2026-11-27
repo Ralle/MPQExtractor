@@ -58,6 +58,12 @@ so tracking it gains nothing yet. **When it reaches `master`:** point `.gitmodul
   Strict `-fno-sanitize-recover` builds abort on it; use recoverable UBSan.
 - 24 of the 93 oldest unparsed EpicWar maps still fail with #455: 5 have deliberately tampered encrypted or
   compressed files that StormLib rejects as corrupt; 4 extract fine but fail later in EpicWar's `parseW3I`.
+- **Where files land:** without `--fullpath`, a file is written as `<dest>/<plain name>` with no folders
+  created; with it, as `<dest>/<full in-archive path>` (`\` turned into `/`) with folders created. The plain
+  name of a wildcard match is StormLib's (cut at `\` and `/`); for an exact name given to `-e` it's the part
+  after the last `\` only, so `/` in an exact name is kept. Names that could escape `--dest` (absolute, `:`,
+  control characters, a `..` part) are skipped when searching and refused as exact names (Kanma#30);
+  `verify.sh` checks this with `tests/unsafe-names.w3x` (built by `tools/unsafe-names/`).
 - A StormLib bug made extraction non-deterministic (fixed in `c91595a`);
   `verify.sh` checks determinism on every build.
 - Baseline for `verify.sh`: the previous binary (StormLib `c91595a`) at `ours/work/MPQExtractor.baseline-c91595a`.

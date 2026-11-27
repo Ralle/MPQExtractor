@@ -4,6 +4,7 @@
 #  - every sample must yield a war3map.w3i
 #  - output on every sample must match the baseline's wherever the baseline works
 #  - two extraction runs must be byte-identical (determinism)
+#  - entry names that would escape --dest are never written there (tests/unsafe-names.w3x)
 set -euo pipefail
 cd "$(dirname "$0")/.."   # = ours/
 BASE="${1:-work/MPQExtractor.baseline-c91595a}"
@@ -22,5 +23,12 @@ echo "samples: $(ls /w/tests/samples/*.w3? | wc -l)   extract failures: $fail   
 f=$(ls /w/tests/samples/fixture-*.w3x | head -1)
 for r in 1 2; do rm -rf /d$r; $new --extract "*" --lowercase --fullpath --dest /d$r "$f" >/dev/null 2>&1; done
 diff -rq /d1 /d2 >/dev/null && echo "determinism: two runs identical ($(find /d1 -type f | wc -l) files)" || { echo "determinism: DIFFERS"; fail=$((fail+1)); }
+# Entry names that would escape --dest are skipped, and refused as exact names.
+mkdir -p /x/a/b/out; $new --extract "*" --lowercase --fullpath --dest /x/a/b/out /w/tests/unsafe-names.w3x >/dev/null 2>&1
+out=$(cd /x && find a -type f | grep -v "^a/b/out/" | wc -l)
+[ "$out" -eq 0 ] && [ -f /x/a/b/out/ok/nested/fine.txt ] && echo "unsafe names: none written outside --dest" || { echo "unsafe names: $out file(s) written outside --dest"; fail=$((fail+1)); }
+for n in "..\\escape2.txt" "ok/../../escape3.txt"; do
+  $new -e "$n" -o /x/a/b/out /w/tests/unsafe-names.w3x >/dev/null 2>&1 && { echo "unsafe exact name not refused: $n"; fail=$((fail+1)); }
+done
 exit $((fail + regress))'
 rc=$?; rm -f /tmp/.mpqx-baseline.$$; exit $rc
