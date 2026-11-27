@@ -64,6 +64,12 @@ so tracking it gains nothing yet. **When it reaches `master`:** point `.gitmodul
   after the last `\` only, so `/` in an exact name is kept. Names that could escape `--dest` (absolute, `:`,
   control characters, a `..` part) are skipped when searching and refused as exact names (Kanma#30);
   `verify.sh` checks this with `tests/unsafe-names.w3x` (built by `tools/unsafe-names/`).
+- **Size limits and exact names:** `--max-size` drops oversized pattern matches from the results, and
+  `--max-total` stops a pattern extraction once that many bytes are written. An exact name given to `-e` is
+  checked too (its declared size, read with `SFileGetFileSize`): over either limit it is refused with
+  `Refusing oversized file: <name> (<size> bytes, limit <n>)` on stderr and exit code 255, and nothing is
+  written. An entry can declare gigabytes that compress to a few megabytes. Without a limit nothing changes.
+  `verify.sh` checks this with `tests/oversized-entry.w3x` (built by `tools/oversized-entry/`).
 - A StormLib bug made extraction non-deterministic (fixed in `c91595a`);
   `verify.sh` checks determinism on every build.
 - Baseline for `verify.sh`: the previous binary (StormLib `c91595a`) at `ours/work/MPQExtractor.baseline-c91595a`.

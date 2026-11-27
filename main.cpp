@@ -147,9 +147,11 @@ void showUsage(const std::string& strApplicationName)
          << "    --lowercase, -c:         Convert extracted file paths to lowercase" <<endl
          << "    --max-size <SIZE>        Ignore files matched by a search pattern whose declared" << endl
          << "                             (uncompressed) size exceeds SIZE. Accepts K, M and G" << endl
-         << "                             suffixes (e.g. 64K)" << endl
+         << "                             suffixes (e.g. 64K). An exact name given to -e whose size" << endl
+         << "                             exceeds SIZE is refused (nothing extracted, exit code 255)" << endl
          << "    --max-total <SIZE>       Stop extracting once SIZE bytes have been written in total" << endl
-         << "                             (same suffixes as --max-size)" << endl
+         << "                             (same suffixes as --max-size); also refuses an exact name" << endl
+         << "                             larger than SIZE" << endl
          << endl
          << "Examples:" << endl
          << endl
@@ -254,6 +256,45 @@ static bool extractFileAnyLocale(HANDLE hArchive, const char* szName, const char
     }
 
     return false;
+}
+
+// The declared (uncompressed) size of an archive entry, found the same way
+// extractFileAnyLocale() finds the entry: neutral locale first, then each
+// locale the name actually has. Returns false if the entry can't be opened.
+static bool getFileSizeAnyLocale(HANDLE hArchive, const char* szName, unsigned long long* pSize)
+{
+    HANDLE hFile = NULL;
+    if (!SFileOpenFileEx(hArchive, szName, SFILE_OPEN_FROM_MPQ, &hFile))
+    {
+        LCID locales[16];
+        DWORD dwMaxLocales = sizeof(locales) / sizeof(locales[0]);
+        DWORD dwResult = SFileEnumLocales(hArchive, szName, locales, &dwMaxLocales, 0);
+        if (dwResult != ERROR_SUCCESS && dwResult != ERROR_INSUFFICIENT_BUFFER)
+            return false;
+        if (dwMaxLocales > sizeof(locales) / sizeof(locales[0]))
+            dwMaxLocales = sizeof(locales) / sizeof(locales[0]);
+
+        for (DWORD i = 0; i < dwMaxLocales && hFile == NULL; ++i)
+        {
+            if (locales[i] == 0)
+                continue;
+            SFileSetLocale(locales[i]);
+            if (!SFileOpenFileEx(hArchive, szName, SFILE_OPEN_FROM_MPQ, &hFile))
+                hFile = NULL;
+            SFileSetLocale(0);
+        }
+        if (hFile == NULL)
+            return false;
+    }
+
+    DWORD dwHigh = 0;
+    DWORD dwLow = SFileGetFileSize(hFile, &dwHigh);
+    SFileCloseFile(hFile);
+    if (dwLow == SFILE_INVALID_SIZE)
+        return false;
+
+    *pSize = ((unsigned long long) dwHigh << 32) | dwLow;
+    return true;
 }
 
 int main(int argc, char** argv)
@@ -439,6 +480,25 @@ int main(int argc, char** argv)
             if (!isSafeEntryName(strSearchPattern))
             {
                 cerr << "Refusing unsafe file name: " << strSearchPattern << endl;
+                return -1;
+            }
+
+            // An exact name is extracted whatever it declares, so the limits are
+            // checked here too: an entry can declare gigabytes that compress
+            // to a few megabytes. Only the one file would be written, so
+            // --max-total caps it like --max-size.
+            unsigned long long ullLimit = ullMaxSize;
+            if (ullMaxTotal && (!ullLimit || ullMaxTotal < ullLimit))
+                ullLimit = ullMaxTotal;
+
+            unsigned long long ullSize = 0;
+            if (ullLimit && bExtraction
+                && getFileSizeAnyLocale(hArchive, strSearchPattern.c_str(), &ullSize)
+                && ullSize > ullLimit)
+            {
+                cerr << "Refusing oversized file: " << strSearchPattern << " (" << ullSize
+                     << " bytes, limit " << ullLimit << ")" << endl;
+                SFileCloseArchive(hArchive);
                 return -1;
             }
 

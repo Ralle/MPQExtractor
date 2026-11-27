@@ -5,6 +5,7 @@
 #  - output on every sample must match the baseline's wherever the baseline works
 #  - two extraction runs must be byte-identical (determinism)
 #  - entry names that would escape --dest are never written there (tests/unsafe-names.w3x)
+#  - --max-size / --max-total refuse an oversized exact name (tests/oversized-entry.w3x)
 set -euo pipefail
 cd "$(dirname "$0")/.."   # = ours/
 BASE="${1:-work/MPQExtractor.baseline-c91595a}"
@@ -30,5 +31,16 @@ out=$(cd /x && find a -type f | grep -v "^a/b/out/" | wc -l)
 for n in "..\\escape2.txt" "ok/../../escape3.txt"; do
   $new -e "$n" -o /x/a/b/out /w/tests/unsafe-names.w3x >/dev/null 2>&1 && { echo "unsafe exact name not refused: $n"; fail=$((fail+1)); }
 done
+# An exact name larger than --max-size or --max-total is refused, and nothing is written.
+o=/w/tests/oversized-entry.w3x
+for lim in "--max-size 1M" "--max-total 1M"; do
+  rm -rf /o; mkdir /o
+  if $new -e big.bin $lim -o /o "$o" >/dev/null 2>/o.err; then echo "oversized exact name not refused ($lim)"; fail=$((fail+1));
+  elif ! grep -q "^Refusing oversized file: big.bin (25165824 bytes, limit 1048576)" /o.err; then echo "oversized exact name: unexpected stderr ($lim): $(cat /o.err)"; fail=$((fail+1));
+  elif [ -n "$(ls -A /o)" ]; then echo "oversized exact name: file written ($lim)"; fail=$((fail+1)); fi
+done
+rm -rf /o; mkdir /o; $new -e war3map.w3i --max-size 1M -o /o "$o" >/dev/null 2>&1 && [ -s /o/war3map.w3i ] || { echo "small exact name under --max-size not extracted"; fail=$((fail+1)); }
+rm -rf /o; mkdir /o; $new -e big.bin -o /o "$o" >/dev/null 2>&1; s=$(stat -c %s /o/big.bin 2>/dev/null || echo 0)
+[ "$s" -eq 25165824 ] && echo "oversized entry: refused under --max-size/--max-total, extracted without ($s bytes)" || { echo "oversized entry: $s bytes extracted without a limit"; fail=$((fail+1)); }
 exit $((fail + regress))'
 rc=$?; rm -f /tmp/.mpqx-baseline.$$; exit $rc
