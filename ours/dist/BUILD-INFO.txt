@@ -1,5 +1,5 @@
-mpqextractor: 5ed33e5 on branch ours
+mpqextractor: 7d3c73a on branch ours
 stormlib:     18a171b (Ralle/StormLib.git @ ours)
 needs:        libstdc++.so.6 libgcc_s.so.1 libc.so.6 libm.so.6 /lib64/ld-linux-x86-64.so.2 
-built:        2026-11-27T15:06Z
-sha256:       c02f0839942672330b00fa1734db8b1bcf15786d757744d4eda39fb8f64f7499
+built:        2026-11-27T22:42Z
+sha256:       11ab98420d803804bb5ede969ed3e51382f603da8fb0dbc007b6d22c60160c8d
