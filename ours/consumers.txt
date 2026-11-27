@@ -1,3 +1,0 @@
-# Projects that carry a copy of the binary; `scripts/install.sh` copies dist/MPQExtractor into each.
-/home/rasmus/EpicWar2/bin/MPQExtractor
-/home/rasmus/hivebeta2/www/src/addons/VindIT/Downloads/Binaries/MPQExtractor

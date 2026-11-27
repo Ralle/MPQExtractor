@@ -1,24 +1,28 @@
 # Our MPQExtractor (branch `ours` of Ralle/MPQExtractor)
 
-A fork of [Kanma/MPQExtractor](https://github.com/Kanma/MPQExtractor) kept so that EpicWar2, the client and
-hivebeta2 share **one** binary that we can build and reason about. MPQExtractor is a thin wrapper around
+A fork of [Kanma/MPQExtractor](https://github.com/Kanma/MPQExtractor) kept so that every project that ships
+MPQExtractor runs **one** binary that we can build and reason about. MPQExtractor is a thin wrapper around
 [StormLib](https://github.com/ladislav-zezula/StormLib), so nearly every change we want is a StormLib change.
-That is what this branch is: upstream MPQExtractor `master` + a `StormLib` submodule that points at our fork
-(`Ralle/StormLib`, branch `relax-sector-size-check`) instead of upstream, until our PRs are merged.
+That is what this branch is: upstream MPQExtractor `master` + our MPQExtractor fixes that are still PRs, and a
+`StormLib` submodule that points at our fork (`Ralle/StormLib`, branch `ours`) instead of upstream, until our
+PRs are merged.
 
 | Pin | Value |
 |---|---|
-| MPQExtractor | this branch, based on Kanma `master` (`git log upstream/master..ours`) |
-| StormLib | submodule commit; `.gitmodules` says url `Ralle/StormLib`, branch `relax-sector-size-check` |
-| Why not upstream StormLib | [StormLib#455](https://github.com/ladislav-zezula/StormLib/pull/455): accept sector size shift 0 (fixes 15 of 93 old EpicWar maps written by optimizer tools) |
+| MPQExtractor | this branch, based on Kanma `master` (`git log upstream/master..ours`), plus our open PRs: [Kanma#29](https://github.com/Kanma/MPQExtractor/pull/29) `--max-size`/`--max-total` (branch `add-size-limits`), [Kanma#30](https://github.com/Kanma/MPQExtractor/pull/30) refuse entry names that would escape `--dest` (branch `reject-unsafe-names`) |
+| StormLib | submodule commit; `.gitmodules` says url `Ralle/StormLib`, branch `ours`: `relax-sector-size-check` merged with `fast-search-protected-maps` |
+| Why not upstream StormLib | [StormLib#455](https://github.com/ladislav-zezula/StormLib/pull/455): accept sector size shift 0 (fixes 15 of 93 old EpicWar maps written by optimizer tools); `fast-search-protected-maps`: searching archives padded with tens of thousands of fake entries in seconds instead of hours (not yet sent upstream) |
 
 Everything of ours that is not a pin lives here in `ours/`, so the branch rebases cleanly on Kanma.
 
 ```
 ours/scripts/build.sh     # build ours/dist/MPQExtractor from the current tree (container, Debian bookworm)
 ours/scripts/verify.sh    # check it against ours/tests/samples and a baseline binary
-ours/scripts/install.sh   # copy it into every project in ours/consumers.txt (no commits there)
 ```
+
+**Using the binary in a project:** the fork doesn't know who uses it. A project that ships MPQExtractor copies
+`ours/dist/MPQExtractor` in itself, checks its sha256 against `ours/dist/BUILD-INFO.txt`, and commits it there
+with a note of the `BUILD-INFO` line it came from.
 
 ## Status of StormLib#455 (2026-10-04)
 
@@ -34,8 +38,10 @@ so tracking it gains nothing yet. **When it reaches `master`:** point `.gitmodul
 ## Workflow
 
 - **New StormLib fix:** commit it in `StormLib/` on a branch of `Ralle/StormLib`, open the upstream PR from that
-  branch, and make the submodule track it (or merge the branch into `relax-sector-size-check`). Then
-  `build.sh` -> `verify.sh` -> `install.sh`, and commit the binary in each consumer yourself.
+  branch, and merge that branch into StormLib `ours`. Then `build.sh` -> `verify.sh`, and commit
+  `ours/dist/` here. Projects take the new binary themselves (above).
+- **New MPQExtractor fix:** a branch off Kanma `master` with the fix, the upstream PR from that branch, and a
+  merge of the branch into `ours`.
 - **PR merged upstream:** point `.gitmodules` back at `ladislav-zezula/StormLib` `master` (once it contains the
   fix), update the submodule, delete our branch from the fork. The binary stays the same except for upstream's
   other changes.
@@ -52,7 +58,7 @@ so tracking it gains nothing yet. **When it reaches `master`:** point `.gitmodul
   Strict `-fno-sanitize-recover` builds abort on it; use recoverable UBSan.
 - 24 of the 93 oldest unparsed EpicWar maps still fail with #455: 5 have deliberately tampered encrypted or
   compressed files that StormLib rejects as corrupt; 4 extract fine but fail later in EpicWar's `parseW3I`.
-- the client documented a StormLib bug that made extraction non-deterministic (fixed in `c91595a`);
+- A StormLib bug made extraction non-deterministic (fixed in `c91595a`);
   `verify.sh` checks determinism on every build.
 - Baseline for `verify.sh`: the previous binary (StormLib `c91595a`) at `ours/work/MPQExtractor.baseline-c91595a`.
 - Samples: `ours/tests/samples/` (gitignored). The shift-0 EpicWar maps are listed in
