@@ -22,40 +22,51 @@ using namespace std;
 
 struct tSearchResult
 {
-    string strFileName;
     string strFullPath;
 };
 
 
-// True when an archive entry name is safe to use as a path below the
-// destination folder. Entry names come from the archive itself (its hash
-// table, its (listfile)) or from list files built out of its contents, so a
-// crafted archive can name an entry "..\..\x" or "/x" and, with --fullpath,
-// have it written outside --dest. Rejects absolute names, drive letters and
-// any ':', control characters, and any ".." component, with either separator.
-static bool isSafeEntryName(const string& name)
+// Where an archive entry is written, relative to the destination folder.
+// Entry names come from the archive itself (its hash table, its (listfile))
+// or from list files built out of its contents, so a crafted archive can name
+// an entry "..\..\x", "/x" or "c:\x" and, with --fullpath, have it written
+// outside --dest. The name is split on '\' and '/'; a drive prefix (a first
+// component like "c:"), empty components, "." and ".." are dropped, control
+// characters become '_', and the rest is joined with '/'. An empty result
+// means the name has nothing that can be written. Only the output path is
+// changed: the entry is still looked up in the archive by its own name.
+static string safeOutputPath(const string& name)
 {
-    if (name.empty() || name[0] == '/' || name[0] == '\\')
-        return false;
-
-    for (string::const_iterator it = name.begin(); it != name.end(); ++it)
-    {
-        unsigned char c = (unsigned char) *it;
-        if (c < 0x20 || c == 0x7f || c == ':')
-            return false;
-    }
-
+    string result;
     size_t start = 0;
-    while (true)
+    bool first = true;
+    while (start <= name.size())
     {
         size_t end = name.find_first_of("/\\", start);
-        string component = name.substr(start, end == string::npos ? string::npos : end - start);
-        if (component == "..")
-            return false;
         if (end == string::npos)
-            return true;
+            end = name.size();
+        string component = name.substr(start, end - start);
         start = end + 1;
+
+        char letter = (char) (component.empty() ? 0 : component[0] | 0x20);
+        bool drive = first && component.size() == 2 && component[1] == ':'
+                     && letter >= 'a' && letter <= 'z';
+        first = false;
+        if (drive || component.empty() || component == "." || component == "..")
+            continue;
+
+        for (string::iterator it = component.begin(); it != component.end(); ++it)
+        {
+            unsigned char c = (unsigned char) *it;
+            if (c < 0x20 || c == 0x7f)
+                *it = '_';
+        }
+
+        if (!result.empty())
+            result += '/';
+        result += component;
     }
+    return result;
 }
 
 
@@ -477,12 +488,6 @@ int main(int argc, char** argv)
     {
         if ((strSearchPattern.find("*") == string::npos) && (strSearchPattern.find("?") == string::npos))
         {
-            if (!isSafeEntryName(strSearchPattern))
-            {
-                cerr << "Refusing unsafe file name: " << strSearchPattern << endl;
-                return -1;
-            }
-
             // An exact name is extracted whatever it declares, so the limits are
             // checked here too: an entry can declare gigabytes that compress
             // to a few megabytes. Only the one file would be written, so
@@ -503,7 +508,6 @@ int main(int argc, char** argv)
             }
 
             tSearchResult r;
-            r.strFileName = strSearchPattern.substr(strSearchPattern.find_last_of("\\") + 1);
             r.strFullPath = strSearchPattern;
 
             searchResults.push_back(r);
@@ -524,13 +528,6 @@ int main(int argc, char** argv)
                 cout << "Found files:" << endl;
 
                 do {
-                    // Never list or extract a name that could escape --dest.
-                    if (!isSafeEntryName(findData.cFileName))
-                    {
-                        cerr << "Skipping unsafe file name: " << findData.cFileName << endl;
-                        continue;
-                    }
-
                     if (ullMaxSize && findData.dwFileSize > ullMaxSize)
                     {
                         ++ulSkipped;
@@ -540,7 +537,6 @@ int main(int argc, char** argv)
                     cout << "  - " << findData.cFileName << endl;
 
                     tSearchResult r;
-                    r.strFileName = findData.szPlainName;
                     r.strFullPath = findData.cFileName;
 
                     searchResults.push_back(r);
@@ -580,24 +576,27 @@ int main(int argc, char** argv)
                 break;
             }
 
-            string strDestName = strDestination;
-            
+            // The entry is written at a path made from its name that stays
+            // inside --dest (safeOutputPath); it is still looked up by its
+            // own name.
+            string strOutPath = safeOutputPath(iter->strFullPath);
+            if (strOutPath.empty())
+            {
+                cerr << "Skipping unsafe file name: " << iter->strFullPath << endl;
+                continue;
+            }
+
+            if (!bUseFullPath)
+                strOutPath = strOutPath.substr(strOutPath.find_last_of('/') + 1);
+
+            if (bLowerCase)
+                transform(strOutPath.begin(), strOutPath.end(), strOutPath.begin(), ::tolower);
+
+            string strDestName = strDestination + strOutPath;
+
             if (bUseFullPath)
             {
-                if (bLowerCase){
-                    transform(iter->strFullPath.begin(), iter->strFullPath.end(), iter->strFullPath.begin(), ::tolower);
-                }
-
-                strDestName += iter->strFullPath;
-
-                size_t offset = strDestName.find("\\");
-                while (offset != string::npos)
-                {
-                    strDestName = strDestName.substr(0, offset) + "/" + strDestName.substr(offset + 1);
-                    offset = strDestName.find("\\");
-                }
-
-                offset = strDestName.find_last_of("/");
+                size_t offset = strDestName.find_last_of("/");
                 if (offset != string::npos)
                 {
                     string dest = strDestName.substr(0, offset + 1);
@@ -616,14 +615,6 @@ int main(int argc, char** argv)
                         start = dest.find("/", start + 1);
                     }
                 }
-            }
-            else
-            {
-                if (bLowerCase){
-                    transform(iter->strFileName.begin(), iter->strFileName.end(), iter->strFileName.begin(), ::tolower);
-                }
-
-                strDestName += iter->strFileName;
             }
 
             if (!extractFileAnyLocale(hArchive, iter->strFullPath.c_str(), strDestName.c_str()))

@@ -9,7 +9,7 @@ PRs are merged.
 
 | Pin | Value |
 |---|---|
-| MPQExtractor | this branch, based on Kanma `master` (`git log upstream/master..ours`), plus our open PRs: [Kanma#29](https://github.com/Kanma/MPQExtractor/pull/29) `--max-size`/`--max-total` (branch `add-size-limits`), [Kanma#30](https://github.com/Kanma/MPQExtractor/pull/30) refuse entry names that would escape `--dest` (branch `reject-unsafe-names`) |
+| MPQExtractor | this branch, based on Kanma `master` (`git log upstream/master..ours`), plus our open PRs: [Kanma#29](https://github.com/Kanma/MPQExtractor/pull/29) `--max-size`/`--max-total` (branch `add-size-limits`), [Kanma#30](https://github.com/Kanma/MPQExtractor/pull/30) keep extracted files inside `--dest` (branch `reject-unsafe-names`) |
 | StormLib | submodule commit; `.gitmodules` says url `Ralle/StormLib`, branch `ours`: `relax-sector-size-check` merged with `fast-search-protected-maps` |
 | Why not upstream StormLib | [StormLib#455](https://github.com/ladislav-zezula/StormLib/pull/455): accept sector size shift 0 (fixes 15 of 93 old EpicWar maps written by optimizer tools); `fast-search-protected-maps`: searching archives padded with tens of thousands of fake entries in seconds instead of hours (not yet sent upstream) |
 
@@ -58,11 +58,16 @@ so tracking it gains nothing yet. **When it reaches `master`:** point `.gitmodul
   Strict `-fno-sanitize-recover` builds abort on it; use recoverable UBSan.
 - 24 of the 93 oldest unparsed EpicWar maps still fail with #455: 5 have deliberately tampered encrypted or
   compressed files that StormLib rejects as corrupt; 4 extract fine but fail later in EpicWar's `parseW3I`.
-- **Where files land:** without `--fullpath`, a file is written as `<dest>/<plain name>` with no folders
-  created; with it, as `<dest>/<full in-archive path>` (`\` turned into `/`) with folders created. The plain
-  name of a wildcard match is StormLib's (cut at `\` and `/`); for an exact name given to `-e` it's the part
-  after the last `\` only, so `/` in an exact name is kept. Names that could escape `--dest` (absolute, `:`,
-  control characters, a `..` part) are skipped when searching and refused as exact names (Kanma#30);
+- **Where files land:** an entry is written at a path made from its name that stays inside `--dest`
+  (Kanma#30): the name is split on `\` and `/`; a drive prefix (a first component like `c:`), empty
+  components, `.` and `..` are dropped; control characters become `_`. With `--fullpath` the rest is
+  written as `<dest>/<a>/<b>/<c>` with folders created; without it, as `<dest>/<last component>`.
+  `--lowercase` lowercases that output path. So `\x.blp` -> `x.blp`, `..\..\x.txt` -> `x.txt`,
+  `c:\x.txt` -> `x.txt`, `war3map.\..\..\x.txt` -> `war3map./x.txt`. A name with nothing left (`..`,
+  `\`) is skipped with `Skipping unsafe file name: <name>` on stderr (exit code still 0). Only the write
+  path changes: the entry is looked up in the archive by its own name, and `--search` and the "Found
+  files" list print names as they are, so a caller that computes where a file landed applies the same
+  rule. (Until 2026-11-30 such names were skipped when searching and refused as exact names.)
   `verify.sh` checks this with `tests/unsafe-names.w3x` (built by `tools/unsafe-names/`).
 - **Size limits and exact names:** `--max-size` drops oversized pattern matches from the results, and
   `--max-total` stops a pattern extraction once that many bytes are written. An exact name given to `-e` is

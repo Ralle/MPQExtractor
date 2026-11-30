@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Writes ours/tests/unsafe-names.w3x: a minimal MPQ v0 archive whose entry names try to
-# escape the extraction folder. verify.sh checks that none of them is written outside --dest.
+# escape the extraction folder. verify.sh checks that each is written inside --dest at its
+# sanitised path, or skipped when nothing of the name is left.
 # usage: python3 -I make-unsafe-names-mpq.py <out.w3x>
 import struct, sys
 T=[0]*0x500; s=0x00100001
@@ -21,7 +22,8 @@ def enc(words,k):
         k=(((~k&M)<<21)+0x11111111|(k>>11))&M; s=(w+s+(s<<5)+3)&M
     return out
 names=["war3map.w3i","war3map.\\..\\..\\..\\escape1.txt","..\\escape2.txt","ok/../../escape3.txt",
-       "/abs-escape.txt","c:\\drive-escape.txt","ok\\nested\\fine.txt"]
+       "/abs-escape.txt","c:\\drive-escape.txt","ok\\nested\\fine.txt",
+       "ctl\x01name.txt","..\\..","\\"]
 files=[(n,("content of "+n+"\n").encode('latin1')) for n in names]
 files.append(("(listfile)","\r\n".join(names).encode('latin1')))
 HN=16; data=b''; blocks=[]; off=32
