@@ -7,12 +7,35 @@
 #  - entry names that would escape --dest are written inside it at a sanitised path, or skipped
 #    when nothing of the name is left; never outside it (tests/unsafe-names.w3x)
 #  - --max-size / --max-total refuse an oversized exact name (tests/oversized-entry.w3x)
+#  - --report: well-formed, every reported path exists inside --dest and nothing else is there (all
+#    samples and fixtures); sanitised paths and 'skipped' for hostile names; 'too-large' under the
+#    limits; entries sharing an output path are all kept, the later ones 'renamed' with their own
+#    content, with or without --report (tests/collisions.w3x)
 set -euo pipefail
 cd "$(dirname "$0")/.."   # = ours/
 BASE="${1:-work/MPQExtractor.baseline-c91595a}"
 cp "$BASE" /tmp/.mpqx-baseline.$$ 2>/dev/null || true
 docker run --rm -v "$PWD:/w:ro" -v "/tmp/.mpqx-baseline.$$:/baseline:ro" debian:bookworm-slim bash -c '
-new=/w/dist/MPQExtractor; fail=0; regress=0; fixed=0
+new=/w/dist/MPQExtractor; fail=0; regress=0; fixed=0; T=$(printf "\t")
+# check_report <dest> <report> <label>: three tab-separated fields per line and a known status;
+# written/renamed lines name a file inside <dest>, skipped/too-large an empty path, failed either
+# (a partial file left behind, or none); no path twice; and every file in <dest> is in the report.
+# Fields are unescaped with printf %b (ours/README.md).
+check_report() {
+  local d=$1 r=$2 l=$3 e=0 p q real
+  [ -s "$r" ] || { echo "$l: report missing or empty"; return 1; }
+  if awk -F"$T" "NF != 3 || \$1 !~ /^(written|renamed|skipped|too-large|failed)\$/ || ((\$1 == \"written\" || \$1 == \"renamed\") && \$3 == \"\") || ((\$1 == \"skipped\" || \$1 == \"too-large\") && \$3 != \"\")" "$r" | grep -q .; then
+    echo "$l: malformed report lines"; e=1; fi
+  [ -z "$(cut -f3 "$r" | grep -v "^\$" | sort | uniq -d)" ] || { echo "$l: a path reported twice"; e=1; }
+  while IFS= read -r p; do
+    q=$(printf "%b" "$p"); real=$(realpath -m "$d/$q")
+    case "$real" in "$(realpath "$d")"/*) ;; *) echo "$l: reported path outside --dest: $p"; e=1; continue;; esac
+    [ -f "$real" ] || { echo "$l: reported path missing: $p"; e=1; }
+  done < <(cut -f3 "$r" | grep -v "^\$")
+  p=$(cut -f3 "$r" | grep -vc "^\$"); q=$(find "$d" -type f | wc -l)
+  [ "$p" -eq "$q" ] || { echo "$l: $p file(s) reported with a path, $q in --dest"; e=1; }
+  return $e
+}
 for f in /w/tests/samples/*.w3?; do
   rm -rf /t; mkdir -p /t/n /t/b
   $new -e war3map.w3i -o /t/n "$f" >/dev/null 2>&1; n=$(stat -c %s /t/n/war3map.w3i 2>/dev/null || echo 0)
@@ -22,6 +45,14 @@ for f in /w/tests/samples/*.w3?; do
   [ "$b" -le 100 ] && [ "$n" -gt 100 ] && fixed=$((fixed+1))
 done
 echo "samples: $(ls /w/tests/samples/*.w3? | wc -l)   extract failures: $fail   regressions vs baseline: $regress   fixed vs baseline: $fixed"
+n=0; nf=0; for f in /w/tests/samples/*.w3? /w/tests/unsafe-names.w3x /w/tests/oversized-entry.w3x /w/tests/collisions.w3x; do
+  for o in "--fullpath --lowercase" ""; do
+    rm -rf /r; mkdir /r; $new --extract "*" $o --dest /r --report /r.tsv "$f" >/dev/null 2>&1
+    check_report /r /r.tsv "report ($(basename $f) $o)" || fail=$((fail+1)); n=$((n+1))
+    nf=$((nf + $(grep -c "^failed$T." /r.tsv)))
+  done
+done
+echo "report: $n extractions checked (paths exist, inside --dest, nothing unreported; $nf failed entries left a partial file)"
 f=$(ls /w/tests/samples/fixture-*.w3x | head -1)
 for r in 1 2; do rm -rf /d$r; $new --extract "*" --lowercase --fullpath --dest /d$r "$f" >/dev/null 2>&1; done
 diff -rq /d1 /d2 >/dev/null && echo "determinism: two runs identical ($(find /d1 -type f | wc -l) files)" || { echo "determinism: DIFFERS"; fail=$((fail+1)); }
@@ -45,6 +76,41 @@ for n in "..\\escape2.txt|escape2.txt" "c:\\drive-escape.txt|drive-escape.txt"; 
     || { echo "unsafe exact name not extracted inside --dest: ${n%%|*}"; fail=$((fail+1)); }
 done
 rm -rf /y; mkdir /y; $new -e "..\\.." -o /y /w/tests/unsafe-names.w3x >/dev/null 2>&1 && [ -z "$(ls -A /y)" ] || { echo "exact name with nothing left: not skipped"; fail=$((fail+1)); }
+# The report names each hostile entry as in the archive (backslashes doubled) with its sanitised
+# path, and the names with nothing left as skipped.
+rm -rf /x; mkdir -p /x/a/b/out
+$new --extract "*" --lowercase --fullpath --dest /x/a/b/out --report /x.tsv /w/tests/unsafe-names.w3x >/dev/null 2>&1
+for l in "written|ok\\\\nested\\\\fine.txt|ok/nested/fine.txt" "written|war3map.\\\\..\\\\..\\\\..\\\\escape1.txt|war3map./escape1.txt" \
+         "written|..\\\\escape2.txt|escape2.txt" "written|c:\\\\drive-escape.txt|drive-escape.txt" \
+         "written|ctl$(printf "\001")name.txt|ctl_name.txt" "skipped|..\\\\..|" "skipped|\\\\|"; do
+  grep -qxF "$(printf "%s" "$l" | tr "|" "\t")" /x.tsv || { echo "report (unsafe names): no line: $l"; fail=$((fail+1)); }
+done
+echo "report: hostile names reported at their sanitised paths, nothing-left names as skipped"
+# Entries that share an output path are all kept: the first is "written", later ones "renamed" to
+# "name (2).ext", ... and every file holds the content of its own entry. tests/collisions.w3x has
+# a\same.txt + b\same.txt + c\same (2).txt (plain names), upper\Case.txt + lower\case.txt (with
+# --lowercase) and dup.txt + \dup.txt + ..\dup.txt (sanitised, with --fullpath).
+c=/w/tests/collisions.w3x
+for t in "|written same.txt,renamed same (2).txt,renamed same (2) (2).txt|a\\same.txt,b\\same.txt,c\\same (2).txt" \
+         "--lowercase|written case.txt,renamed case (2).txt|upper\\Case.txt,lower\\case.txt" \
+         "--fullpath|written dup.txt,renamed dup (2).txt,renamed dup (3).txt|dup.txt,\\dup.txt,..\\dup.txt"; do
+  o=${t%%|*}; rest=${t#*|}; want=${rest%%|*}; names=${rest#*|}
+  rm -rf /c /c2; mkdir /c /c2
+  $new --extract "*" $o --dest /c --report /c.tsv "$c" >/dev/null 2>&1
+  $new --extract "*" $o --dest /c2 "$c" >/dev/null 2>&1
+  diff -r /c /c2 >/dev/null || { echo "collisions ($o): output differs without --report"; fail=$((fail+1)); }
+  IFS=, read -ra W <<< "$want"; for w in "${W[@]}"; do
+    cut -f1,3 /c.tsv | grep -qxF "${w%% *}$T${w#* }" || { echo "collisions ($o): no $w"; fail=$((fail+1)); }
+  done
+  IFS=, read -ra N <<< "$names"; for m in "${N[@]}"; do
+    grep -rqxF "content of $m" /c || { echo "collisions ($o): content of $m lost"; fail=$((fail+1)); }
+  done
+  while IFS="$T" read -r st name p; do
+    [ "$name" = "(listfile)" ] && continue
+    [ "$(cat "/c/$(printf "%b" "$p")")" = "content of $(printf "%b" "$name")" ] || { echo "collisions ($o): $p does not hold $name"; fail=$((fail+1)); }
+  done < <(grep -E "^(written|renamed)$T" /c.tsv)
+done
+echo "collisions: entries sharing an output path all kept, later ones renamed, each with its own content"
 # An exact name larger than --max-size or --max-total is refused, and nothing is written.
 o=/w/tests/oversized-entry.w3x
 for lim in "--max-size 1M" "--max-total 1M"; do
@@ -56,5 +122,13 @@ done
 rm -rf /o; mkdir /o; $new -e war3map.w3i --max-size 1M -o /o "$o" >/dev/null 2>&1 && [ -s /o/war3map.w3i ] || { echo "small exact name under --max-size not extracted"; fail=$((fail+1)); }
 rm -rf /o; mkdir /o; $new -e big.bin -o /o "$o" >/dev/null 2>&1; s=$(stat -c %s /o/big.bin 2>/dev/null || echo 0)
 [ "$s" -eq 25165824 ] && echo "oversized entry: refused under --max-size/--max-total, extracted without ($s bytes)" || { echo "oversized entry: $s bytes extracted without a limit"; fail=$((fail+1)); }
+# The report lists files left out by the limits as too-large, with no path.
+rm -rf /o; mkdir /o; $new -e "*" --max-size 1M -o /o --report /o.tsv "$o" >/dev/null 2>&1
+grep -qxF "too-large${T}big.bin$T" /o.tsv && [ ! -e /o/big.bin ] && grep -q "^written${T}war3map.w3i$T" /o.tsv || { echo "report: big.bin not too-large under --max-size"; fail=$((fail+1)); }
+rm -rf /o; mkdir /o; $new -e big.bin --max-size 1M -o /o --report /o.tsv "$o" >/dev/null 2>&1
+grep -qxF "too-large${T}big.bin$T" /o.tsv || { echo "report: refused exact name not too-large"; fail=$((fail+1)); }
+rm -rf /o; mkdir /o; $new -e "*" --max-total 1K -o /o --report /o.tsv "$o" >/dev/null 2>&1
+check_report /o /o.tsv "report (--max-total)" && [ "$(grep -c "^too-large$T" /o.tsv)" -ge 1 ] || { echo "report: nothing too-large after --max-total"; fail=$((fail+1)); }
+echo "report: too-large under --max-size, for a refused exact name, and after --max-total"
 exit $((fail + regress))'
 rc=$?; rm -f /tmp/.mpqx-baseline.$$; exit $rc

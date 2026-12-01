@@ -9,7 +9,7 @@ PRs are merged.
 
 | Pin | Value |
 |---|---|
-| MPQExtractor | this branch, based on Kanma `master` (`git log upstream/master..ours`), plus our open PRs: [Kanma#29](https://github.com/Kanma/MPQExtractor/pull/29) `--max-size`/`--max-total` (branch `add-size-limits`), [Kanma#30](https://github.com/Kanma/MPQExtractor/pull/30) keep extracted files inside `--dest` (branch `reject-unsafe-names`) |
+| MPQExtractor | this branch, based on Kanma `master` (`git log upstream/master..ours`), plus our open PRs: [Kanma#29](https://github.com/Kanma/MPQExtractor/pull/29) `--max-size`/`--max-total` (branch `add-size-limits`), [Kanma#30](https://github.com/Kanma/MPQExtractor/pull/30) keep extracted files inside `--dest` (branch `reject-unsafe-names`), [Kanma#31](https://github.com/Kanma/MPQExtractor/pull/31) `--report` and no overwrites within a run (branch `report-extracted-paths`). Each PR branch is merged into `ours` (`git merge-base --is-ancestor origin/<branch> ours`) |
 | StormLib | submodule commit; `.gitmodules` says url `Ralle/StormLib`, branch `ours`: `relax-sector-size-check` merged with `fast-search-protected-maps` |
 | Why not upstream StormLib | [StormLib#455](https://github.com/ladislav-zezula/StormLib/pull/455): accept sector size shift 0 (fixes 15 of 93 old EpicWar maps written by optimizer tools); `fast-search-protected-maps`: searching archives padded with tens of thousands of fake entries in seconds instead of hours (not yet sent upstream) |
 
@@ -66,9 +66,55 @@ so tracking it gains nothing yet. **When it reaches `master`:** point `.gitmodul
   `c:\x.txt` -> `x.txt`, `war3map.\..\..\x.txt` -> `war3map./x.txt`. A name with nothing left (`..`,
   `\`) is skipped with `Skipping unsafe file name: <name>` on stderr (exit code still 0). Only the write
   path changes: the entry is looked up in the archive by its own name, and `--search` and the "Found
-  files" list print names as they are, so a caller that computes where a file landed applies the same
-  rule. (Until 2026-11-30 such names were skipped when searching and refused as exact names.)
+  files" list print names as they are; a caller that needs to know where a file landed reads
+  `--report` (below) rather than re-applying this rule. (Until 2026-11-30 such names were skipped when searching and refused as exact names.)
   `verify.sh` checks this with `tests/unsafe-names.w3x` (built by `tools/unsafe-names/`).
+- **Two entries, one output path** (Kanma#31): when an entry's output path (after sanitising, taking
+  the last component without `--fullpath`, and `--lowercase`) was already written by an earlier entry
+  of the same run, it is written next to it as `name (2).ext`, then `name (3).ext`, ... (the first
+  free one; the extension is the last component from its last `.`, unless that `.` is its first
+  character), with or without `--report`. Examples: `a\same.txt` and `b\same.txt` without
+  `--fullpath`; `upper\Case.txt` and `lower\case.txt` with `--lowercase`; `dup.txt`, `\dup.txt` and
+  `..\dup.txt` with `--fullpath`. Paths are compared exactly (case is folded only on Windows/macOS
+  builds). Files in `--dest` from before the run are overwritten as before. Until 2026-12-01 the later
+  entry silently overwrote the earlier one. None of the 16 samples has such a collision, so their
+  output is byte-identical to the previous binary. `verify.sh` checks this with
+  `tests/collisions.w3x` (built by `tools/collisions/`).
+- **`--report <file>`** (Kanma#31): during extraction (`-e`; `--report` without `-e` is an error,
+  exit 255), one line per matched entry, in extraction order, written as it goes:
+
+  ```
+  <status>\t<entry name as in the archive>\t<path written, relative to --dest, '/' separators>\n
+  ```
+
+  | Status | Meaning | Path column |
+  |---|---|---|
+  | `written` | extracted at the path made from its name | that path |
+  | `renamed` | that path was already written earlier in this run, so it went to a unique sibling | where it actually went, e.g. `icon (2).blp` |
+  | `skipped` | nothing of the name is left after sanitising (`..`, `\`); also `Skipping unsafe file name:` on stderr | empty |
+  | `too-large` | over `--max-size`; or not extracted because `--max-total` was reached; or an exact name refused by either limit (then the line is written before exit 255) | empty |
+  | `failed` | could not be extracted (not found, unreadable data) | the partial (often empty) file Storm left, if any, else empty; such a file is not written over by a later entry |
+
+  Escaping: in both name and path, `\` is written as `\\`, tab as `\t`, CR as `\r`, newline as `\n`;
+  every other byte is written as is (names are bytes from the archive, normally ASCII or UTF-8; the
+  report is never transcoded). So the archive name `war3mapImported\x.blp` appears as
+  `war3mapImported\\x.blp`; unescape with e.g. `printf %b` or by replacing `\\`, `\t`, `\r`, `\n`.
+  Here paths are sanitised, so they never contain `\` or control characters; the path column is the
+  file name on disk byte for byte. Every line has exactly three fields; every file the run left in
+  `--dest` (when it starts empty) appears in exactly one line's path column. The exit code is unchanged (0 except for the
+  exact-name refusal and argument/archive errors). Example:
+
+  ```
+  written	war3map.w3i	war3map.w3i
+  written	war3mapImported\\icon.blp	icon.blp
+  renamed	ReplaceableTextures\\icon.blp	icon (2).blp
+  skipped	..\\..	
+  too-large	big.bin	
+  failed	File00000000.xxx	File00000000.xxx
+  ```
+  (columns separated by tabs). `verify.sh` checks the report on every sample and fixture (well-formed, every
+  reported path exists inside `--dest`, nothing in `--dest` unreported) plus the hostile-name,
+  collision and size-limit cases above.
 - **Size limits and exact names:** `--max-size` drops oversized pattern matches from the results, and
   `--max-total` stops a pattern extraction once that many bytes are written. An exact name given to `-e` is
   checked too (its declared size, read with `SFileGetFileSize`): over either limit it is refused with
