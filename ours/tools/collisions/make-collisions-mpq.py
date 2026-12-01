@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # Writes ours/tests/collisions.w3x: a minimal MPQ v0 archive whose entries are written to the
-# same output path. verify.sh checks that none is overwritten: the first is reported 'written',
-# later ones 'renamed' to 'name (2).ext', ... with their own content.
+# same output path, or share one block. verify.sh checks that none is overwritten: a plain name
+# (else the first) is reported 'written', the others 'renamed' to 'name (2).ext', ... with their
+# own content; and that a block reached by several names is written once, under the plain name,
+# the others reported 'duplicate' with that file's path.
 # usage: python3 -I make-collisions-mpq.py <out.w3x>
 import struct, sys
 T=[0]*0x500; s=0x00100001
@@ -23,18 +25,35 @@ def enc(words,k):
     return out
 # Entries whose output paths coincide: the same plain name in two folders (without --fullpath),
 # plain names that differ only in case (with --lowercase), and names that are equal once sanitised
-# (with --fullpath: a leading "\\" or ".." is dropped). Each has its own content.
+# (with --fullpath: a leading "\\" or ".." is dropped). Each has its own content. A decoy
+# "\\war3map.w3i" comes before the real "war3map.w3i" in the hash table: the plain name must get
+# the plain path whatever the order.
 names=["a\\same.txt","b\\same.txt","upper\\Case.txt","lower\\case.txt",
-       "c\\same (2).txt","dup.txt","\\dup.txt","..\\dup.txt","tab\tname.txt"]
+       "c\\same (2).txt","dup.txt","\\dup.txt","..\\dup.txt","tab\tname.txt",
+       "\\war3map.w3i","war3map.w3i"]
 files=[(n,("content of "+n+"\n").encode('latin1')) for n in names]
-files.append(("(listfile)","\r\n".join(names).encode('latin1')))
-HN=16; data=b''; blocks=[]; off=32
+# Hash-table entries that share one block. "\\dup\\x.txt", "dup\\\\x.txt" and "dup\\x.txt" point at
+# the block holding "content of dup\\x.txt"; the plain name comes last in the hash table and the
+# (listfile) names "\\dup\\x.txt" first, so Storm calls the block by that name. And 21 entries for
+# "alias\\big.blp" point at one block, as map protectors do.
+aliases=["\\dup\\x.txt","dup\\\\x.txt","dup\\x.txt"]
+BIG="alias\\big.blp"; BIG_COPIES=21
+files.append(("dup\\x.txt",b"content of dup\\x.txt\n"))
+files.append((BIG,("content of "+BIG+"\n").encode('latin1')))
+listed=names+aliases+[BIG]
+files.append(("(listfile)","\r\n".join(listed).encode('latin1')))
+data=b''; blocks=[]; off=32
 for n,c in files:
     blocks.append((off+len(data),len(c),len(c),0x81000000)); data+=c
-ht=[0xFFFFFFFF]*(HN*4)
-for bi,(n,c) in enumerate(files):
-    i=H(n,0)%HN
-    while ht[i*4+3]!=0xFFFFFFFF: i=(i+1)%HN
+block_of={n:i for i,(n,c) in enumerate(files)}
+entries=[(n,block_of[n]) for n in names]+[(a,block_of["dup\\x.txt"]) for a in aliases] \
+    +[(BIG,block_of[BIG])]*BIG_COPIES+[("(listfile)",block_of["(listfile)"])]
+# The hash table holds the entries in exactly this order (the order Storm's search returns them),
+# in slots 0, 1, ..., and every other slot is a deleted entry: a lookup walks on past deleted
+# entries and wraps around a table with no free slot, so each entry is found wherever it sits.
+HN=64
+ht=[0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFE]*HN
+for i,(n,bi) in enumerate(entries):
     ht[i*4:i*4+4]=[H(n,1),H(n,2),0,bi]
 bt=[v for b in blocks for v in b]
 hpos=32+len(data); bpos=hpos+HN*16

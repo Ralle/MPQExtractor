@@ -9,8 +9,9 @@
 #  - --max-size / --max-total refuse an oversized exact name (tests/oversized-entry.w3x)
 #  - --report: well-formed, every reported path exists inside --dest and nothing else is there (all
 #    samples and fixtures); sanitised paths and 'skipped' for hostile names; 'too-large' under the
-#    limits; entries sharing an output path are all kept, the later ones 'renamed' with their own
-#    content, with or without --report (tests/collisions.w3x)
+#    limits; entries sharing an output path are all kept, a plain name at the path and the others
+#    'renamed' with their own content, with or without --report; entries sharing one block written
+#    once, under the plain name, the others 'duplicate' (tests/collisions.w3x)
 set -euo pipefail
 cd "$(dirname "$0")/.."   # = ours/
 BASE="${1:-work/MPQExtractor.baseline-c91595a}"
@@ -18,21 +19,24 @@ cp "$BASE" /tmp/.mpqx-baseline.$$ 2>/dev/null || true
 docker run --rm -v "$PWD:/w:ro" -v "/tmp/.mpqx-baseline.$$:/baseline:ro" debian:bookworm-slim bash -c '
 new=/w/dist/MPQExtractor; fail=0; regress=0; fixed=0; T=$(printf "\t")
 # check_report <dest> <report> <label>: three tab-separated fields per line and a known status;
-# written/renamed lines name a file inside <dest>, skipped/too-large an empty path, failed either
-# (a partial file left behind, or none); no path twice; and every file in <dest> is in the report.
+# written/renamed/duplicate lines name a file inside <dest>, skipped/too-large an empty path,
+# failed either (a partial file left behind, or none); no path twice except on duplicate lines,
+# whose path is one a written/renamed line wrote; and every file in <dest> is in the report.
 # Fields are unescaped with printf %b (ours/README.md).
 check_report() {
   local d=$1 r=$2 l=$3 e=0 p q real
   [ -s "$r" ] || { echo "$l: report missing or empty"; return 1; }
-  if awk -F"$T" "NF != 3 || \$1 !~ /^(written|renamed|skipped|too-large|failed)\$/ || ((\$1 == \"written\" || \$1 == \"renamed\") && \$3 == \"\") || ((\$1 == \"skipped\" || \$1 == \"too-large\") && \$3 != \"\")" "$r" | grep -q .; then
+  if awk -F"$T" "NF != 3 || \$1 !~ /^(written|renamed|duplicate|skipped|too-large|failed)\$/ || ((\$1 == \"written\" || \$1 == \"renamed\" || \$1 == \"duplicate\") && \$3 == \"\") || ((\$1 == \"skipped\" || \$1 == \"too-large\") && \$3 != \"\")" "$r" | grep -q .; then
     echo "$l: malformed report lines"; e=1; fi
-  [ -z "$(cut -f3 "$r" | grep -v "^\$" | sort | uniq -d)" ] || { echo "$l: a path reported twice"; e=1; }
+  [ -z "$(grep -v "^duplicate$T" "$r" | cut -f3 | grep -v "^\$" | sort | uniq -d)" ] || { echo "$l: a path reported twice"; e=1; }
+  [ -z "$(comm -23 <(grep "^duplicate$T" "$r" | cut -f3 | sort -u) <(grep -E "^(written|renamed)$T" "$r" | cut -f3 | sort -u))" ] \
+    || { echo "$l: a duplicate of a path nothing wrote"; e=1; }
   while IFS= read -r p; do
     q=$(printf "%b" "$p"); real=$(realpath -m "$d/$q")
     case "$real" in "$(realpath "$d")"/*) ;; *) echo "$l: reported path outside --dest: $p"; e=1; continue;; esac
     [ -f "$real" ] || { echo "$l: reported path missing: $p"; e=1; }
-  done < <(cut -f3 "$r" | grep -v "^\$")
-  p=$(cut -f3 "$r" | grep -vc "^\$"); q=$(find "$d" -type f | wc -l)
+  done < <(grep -v "^duplicate$T" "$r" | cut -f3 | grep -v "^\$")
+  p=$(grep -v "^duplicate$T" "$r" | cut -f3 | grep -vc "^\$"); q=$(find "$d" -type f | wc -l)
   [ "$p" -eq "$q" ] || { echo "$l: $p file(s) reported with a path, $q in --dest"; e=1; }
   return $e
 }
@@ -111,6 +115,25 @@ for t in "|written same.txt,renamed same (2).txt,renamed same (2) (2).txt|a\\sam
   done < <(grep -E "^(written|renamed)$T" /c.tsv)
 done
 echo "collisions: entries sharing an output path all kept, later ones renamed, each with its own content"
+# A plain name gets its path whatever the hash-table order: the decoy "\war3map.w3i" (other
+# data, earlier in the table) is renamed. Entries that share one block are written once, under
+# the plain name ("dup\x.txt", last in the table; Storm calls the block "\dup\x.txt"), the
+# others reported "duplicate" with its path; 21 entries of one block give one file.
+for o in "--fullpath" "--fullpath --lowercase" ""; do
+  case "$o" in --fullpath*) dx=dup/x.txt; big=alias/big.blp;; *) dx=x.txt; big=big.blp;; esac
+  rm -rf /c; mkdir /c; $new --extract "*" $o --dest /c --report /c.tsv "$c" >/dev/null 2>&1
+  for l in "written|war3map.w3i|war3map.w3i" "renamed|\\\\war3map.w3i|war3map (2).w3i" \
+           "written|dup\\\\x.txt|$dx" "duplicate|\\\\dup\\\\x.txt|$dx" "duplicate|dup\\\\\\\\x.txt|$dx"; do
+    grep -qxF "$(printf "%s" "$l" | tr "|" "\t")" /c.tsv || { echo "plain names ($o): no line: $l"; fail=$((fail+1)); }
+  done
+  [ "$(cat /c/war3map.w3i)" = "content of war3map.w3i" ] || { echo "plain names ($o): war3map.w3i does not hold the plain entry"; fail=$((fail+1)); }
+  [ "$(cat "/c/$dx")" = "content of dup\\x.txt" ] && [ "$(find /c -name "x*.txt" | wc -l)" -eq 1 ] \
+    || { echo "duplicates ($o): dup\\x.txt not written exactly once"; fail=$((fail+1)); }
+  w=$(grep -cxF "written${T}alias\\\\big.blp$T$big" /c.tsv); u=$(grep -cxF "duplicate${T}alias\\\\big.blp$T$big" /c.tsv)
+  [ "$w" -eq 1 ] && [ "$u" -eq 20 ] && [ "$(find /c -name "big*" | wc -l)" -eq 1 ] \
+    || { echo "duplicates ($o): 21 entries of one block: $w written, $u duplicate, $(find /c -name "big*" | wc -l) file(s)"; fail=$((fail+1)); }
+done
+echo "plain names: written at their path whatever the order; one block written once, the other names duplicate"
 # An exact name larger than --max-size or --max-total is refused, and nothing is written.
 o=/w/tests/oversized-entry.w3x
 for lim in "--max-size 1M" "--max-total 1M"; do

@@ -80,6 +80,34 @@ so tracking it gains nothing yet. **When it reaches `master`:** point `.gitmodul
   entry silently overwrote the earlier one. None of the 16 samples has such a collision, so their
   output is byte-identical to the previous binary. `verify.sh` checks this with
   `tests/collisions.w3x` (built by `tools/collisions/`).
+- **Plain names first** (Kanma#31, 2026-12-01): which entry gets a path is planned before anything
+  is written. An entry whose name is unchanged by sanitising (its output path equals the name with
+  `\` -> `/`: no leading, trailing or doubled separator, no `.`/`..`, no drive prefix, no control
+  character) is extracted before the others, whatever the archive order; ties keep search order. So
+  of `\war3map.w3i` (a decoy with other data, earlier in the hash table) and `war3map.w3i`, the
+  real `war3map.w3i` is written at `war3map.w3i` and the decoy is `renamed` to `war3map (2).w3i`.
+  Before, the first in hash-table order won.
+- **One block, several entries: `duplicate`** (Kanma#31, 2026-12-01): several hash-table entries can
+  point at one block (map protectors and some editors). Storm names a block once (the first name it
+  learns, from the archive's `(listfile)` or `--applylist`) and its search returns every such entry
+  under that name, so each was written as its own copy (`big.blp`, `big (2).blp`, ...,
+  `big (21).blp`). Now, for a pattern extraction: each such entry is first given its own name, the
+  first in the archive's `(listfile)` or the `--applylist` file (matching the pattern) that leads to
+  that hash-table entry (`SFileEnumLocales` + `SFileOpenFileEx` + `SFileInfoHashIndex`), else it
+  keeps the block's name; entries are grouped by block (`SFILE_FIND_DATA::dwBlockIndex`, the block
+  table index, not the hash index); the group's first plain name (above), else its first writable
+  name, is written; the others are reported `duplicate` with that file's path, and nothing more is
+  written for them. A name with nothing left after sanitising is a `duplicate` too when its block was
+  written under another name. An encrypted block counts as one only for names with the same last
+  component (the key is made from it). `--max-total` counts the block once. Exact names (`-e name`)
+  are one entry and unaffected. **Locales:** each locale of a name is its own hash-table entry,
+  normally with its own block, so they are not duplicates; each is extracted by name as before
+  (`extractFileAnyLocale`: the neutral locale first), i.e. unchanged. **Not covered:** two blocks
+  holding the same bytes (seen on a real map: `...\BTNArcaneBlas2t.blp` and
+  `...\\BTNArcaneBlas2t.blp`, blocks 4629 and 4627 at different offsets) are different blocks:
+  the plain name is `written`, the other `renamed`; deduplicating content is the caller's job. None of
+  the 16 samples has a shared block: their output is byte-identical to the previous binary.
+  `verify.sh` checks both rules with `tests/collisions.w3x`.
 - **`--report <file>`** (Kanma#31): during extraction (`-e`; `--report` without `-e` is an error,
   exit 255), one line per matched entry, in extraction order, written as it goes:
 
@@ -90,7 +118,8 @@ so tracking it gains nothing yet. **When it reaches `master`:** point `.gitmodul
   | Status | Meaning | Path column |
   |---|---|---|
   | `written` | extracted at the path made from its name | that path |
-  | `renamed` | that path was already written earlier in this run, so it went to a unique sibling | where it actually went, e.g. `icon (2).blp` |
+  | `renamed` | that path was already written earlier in this run (by an entry with other data), so it went to a unique sibling | where it actually went, e.g. `icon (2).blp` |
+  | `duplicate` | its data is a block already written in this run under another entry (above); not written again | that entry's path (so a path can appear on several lines) |
   | `skipped` | nothing of the name is left after sanitising (`..`, `\`); also `Skipping unsafe file name:` on stderr | empty |
   | `too-large` | over `--max-size`; or not extracted because `--max-total` was reached; or an exact name refused by either limit (then the line is written before exit 255) | empty |
   | `failed` | could not be extracted (not found, unreadable data) | the partial (often empty) file Storm left, if any, else empty; such a file is not written over by a later entry |
@@ -101,13 +130,17 @@ so tracking it gains nothing yet. **When it reaches `master`:** point `.gitmodul
   `war3mapImported\\x.blp`; unescape with e.g. `printf %b` or by replacing `\\`, `\t`, `\r`, `\n`.
   Here paths are sanitised, so they never contain `\` or control characters; the path column is the
   file name on disk byte for byte. Every line has exactly three fields; every file the run left in
-  `--dest` (when it starts empty) appears in exactly one line's path column. The exit code is unchanged (0 except for the
+  `--dest` (when it starts empty) appears in exactly one line's path column, not counting `duplicate`
+  lines. A `duplicate` line comes right after the line of the entry that was written; when that entry
+  was not written (`failed`, `too-large` at `--max-total`), its duplicates get its status and an
+  empty path. The exit code is unchanged (0 except for the
   exact-name refusal and argument/archive errors). Example:
 
   ```
   written	war3map.w3i	war3map.w3i
   written	war3mapImported\\icon.blp	icon.blp
   renamed	ReplaceableTextures\\icon.blp	icon (2).blp
+  duplicate	war3mapImported\\\\icon.blp	icon.blp
   skipped	..\\..	
   too-large	big.bin	
   failed	File00000000.xxx	File00000000.xxx
