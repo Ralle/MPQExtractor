@@ -238,7 +238,8 @@ void showUsage(const std::string& strApplicationName)
          << "                             Status is 'written', 'renamed' (another file of this run" << endl
          << "                             already took the path, so it went to 'name (2).ext' etc.)," << endl
          << "                             'skipped' (nothing of the name is left to write)," << endl
-         << "                             'too-large' (over --max-size or --max-total) or 'failed'." << endl
+         << "                             'too-large' (over --max-size or --max-total) or 'failed'" << endl
+         << "                             (with the path of the partial file it left, if any)." << endl
          << "                             Backslash, tab, CR and newline in a field are written as" << endl
          << "                             \\\\, \\t, \\r and \\n" << endl
          << endl
@@ -757,10 +758,26 @@ int main(int argc, char** argv)
                 }
             }
 
+            struct stat st;
+            bool bExisted = (stat(strDestName.c_str(), &st) == 0);
+
             if (!extractFileAnyLocale(hArchive, iter->strFullPath.c_str(), strDestName.c_str()))
             {
                 cerr << "Failed to extract the file '" << iter->strFullPath << "' in " << strDestName << endl;
-                writeReportLine(pReport, "failed", iter->strFullPath, "");
+
+                // Storm creates the file before reading the entry, so a read
+                // that fails can leave a partial (often empty) file behind. It
+                // is kept as before, reported with the entry, and not written
+                // over by a later entry.
+                if (!bExisted && stat(strDestName.c_str(), &st) == 0)
+                {
+                    writtenPaths.insert(outputPathKey(strOutPath));
+                    writeReportLine(pReport, "failed", iter->strFullPath, strOutPath);
+                }
+                else
+                {
+                    writeReportLine(pReport, "failed", iter->strFullPath, "");
+                }
                 continue;
             }
 
@@ -769,7 +786,6 @@ int main(int argc, char** argv)
 
             if (ullMaxTotal)
             {
-                struct stat st;
                 if (stat(strDestName.c_str(), &st) == 0)
                     ullWritten += st.st_size;
             }
