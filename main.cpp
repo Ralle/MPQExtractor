@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <set>
 #include <stdlib.h>
 #include <stdio.h>
 #include <dirent.h>
@@ -23,6 +24,7 @@ using namespace std;
 struct tSearchResult
 {
     string strFullPath;
+    bool bTooLarge;  // over --max-size: listed in the report, not extracted
 };
 
 
@@ -70,6 +72,71 @@ static string safeOutputPath(const string& name)
 }
 
 
+// The key under which an output path (relative to --dest) is remembered, to
+// notice two entries of one run being written to the same file. Windows and
+// macOS file systems ignore case by default, so case is folded there.
+static string outputPathKey(const string& path)
+{
+    string key = path;
+#if defined(WIN32) || defined(__APPLE__)
+    transform(key.begin(), key.end(), key.begin(), ::tolower);
+#endif
+    return key;
+}
+
+
+// A path next to "path" that no earlier entry of this run was written to:
+// "dir/name (2).ext", "dir/name (3).ext", ... The extension is the part of the
+// last component from its last '.', unless that '.' is the first character.
+static string uniqueOutputPath(const string& path, const set<string>& written)
+{
+    size_t slash = path.find_last_of('/');
+    size_t nameStart = (slash == string::npos) ? 0 : slash + 1;
+    size_t dot = path.find_last_of('.');
+    if (dot == string::npos || dot <= nameStart)
+        dot = path.size();
+
+    for (unsigned long n = 2; ; ++n)
+    {
+        string candidate = path.substr(0, dot) + " (" + to_string(n) + ")" + path.substr(dot);
+        if (written.find(outputPathKey(candidate)) == written.end())
+            return candidate;
+    }
+}
+
+
+// One line of the --report file: "<status>\t<name>\t<path>\n". A backslash,
+// tab, carriage return or newline inside a field is written as "\\", "\t",
+// "\r" or "\n", so every line has exactly three fields. Other bytes are
+// written as they are.
+static void writeReportField(FILE* pReport, const string& field)
+{
+    for (string::const_iterator it = field.begin(); it != field.end(); ++it)
+    {
+        switch (*it)
+        {
+            case '\\': fputs("\\\\", pReport); break;
+            case '\t': fputs("\\t", pReport); break;
+            case '\r': fputs("\\r", pReport); break;
+            case '\n': fputs("\\n", pReport); break;
+            default:   fputc(*it, pReport); break;
+        }
+    }
+}
+
+static void writeReportLine(FILE* pReport, const char* szStatus, const string& name, const string& path)
+{
+    if (!pReport)
+        return;
+    fputs(szStatus, pReport);
+    fputc('\t', pReport);
+    writeReportField(pReport, name);
+    fputc('\t', pReport);
+    writeReportField(pReport, path);
+    fputc('\n', pReport);
+}
+
+
 /**************************** COMMAND-LINE PARSING ****************************/
 
 // The valid options
@@ -87,6 +154,7 @@ enum
     OPT_LOWERCASE,
     OPT_MAXSIZE,
     OPT_MAXTOTAL,
+    OPT_REPORT,
 };
 
 
@@ -112,6 +180,7 @@ const CSimpleOpt::SOption COMMAND_LINE_OPTIONS[] = {
     { OPT_LOWERCASE,        "--lowercase",      SO_NONE    },
     { OPT_MAXSIZE,          "--max-size",       SO_REQ_SEP },
     { OPT_MAXTOTAL,         "--max-total",      SO_REQ_SEP },
+    { OPT_REPORT,           "--report",         SO_REQ_SEP },
     
     SO_END_OF_OPTIONS
 };
@@ -163,6 +232,15 @@ void showUsage(const std::string& strApplicationName)
          << "    --max-total <SIZE>       Stop extracting once SIZE bytes have been written in total" << endl
          << "                             (same suffixes as --max-size); also refuses an exact name" << endl
          << "                             larger than SIZE" << endl
+         << "    --report <FILE>          During extraction, write one line per matched file to FILE:" << endl
+         << "                             <status> TAB <name in the archive> TAB <path written," << endl
+         << "                             relative to --dest, '/'-separated; empty if none>." << endl
+         << "                             Status is 'written', 'renamed' (another file of this run" << endl
+         << "                             already took the path, so it went to 'name (2).ext' etc.)," << endl
+         << "                             'skipped' (nothing of the name is left to write)," << endl
+         << "                             'too-large' (over --max-size or --max-total) or 'failed'." << endl
+         << "                             Backslash, tab, CR and newline in a field are written as" << endl
+         << "                             \\\\, \\t, \\r and \\n" << endl
          << endl
          << "Examples:" << endl
          << endl
@@ -188,6 +266,10 @@ void showUsage(const std::string& strApplicationName)
          << "  5) Apply some patches before extracting a specific file from a MPQ archive:" << endl
          << endl
          << "       ./MPQExtractor -p patch-*.MPQ --prefix base -e \"Path\\To\\The\\File\" -o out archive.MPQ" << endl
+         << endl
+         << "  6) Extract everything and record where each file was written:" << endl
+         << endl
+         << "       ./MPQExtractor -e \"*\" -f -o out --report out.tsv archive.MPQ" << endl
          << endl;
 }
 
@@ -321,6 +403,8 @@ int main(int argc, char** argv)
     bool bExtraction = false;
     bool bUseFullPath = false;
     bool bLowerCase = false;
+    string strReportFile;
+    FILE* pReport = NULL;
     // Limits guard against archives whose tables declare bogus entries: map
     // protectors pad the hash/block tables with tens of thousands of fake
     // entries claiming up to the size of the whole archive, which "extract"
@@ -403,6 +487,10 @@ int main(int argc, char** argv)
                         return -1;
                     }
                     break;
+
+                case OPT_REPORT:
+                    strReportFile = args.OptionArg();
+                    break;
             }
         }
         else
@@ -416,6 +504,22 @@ int main(int argc, char** argv)
     {
         cerr << "No MPQ file specified" << endl;
         return -1;
+    }
+
+    if (!strReportFile.empty())
+    {
+        if (!bExtraction)
+        {
+            cerr << "--report needs --extract" << endl;
+            return -1;
+        }
+
+        pReport = fopen(strReportFile.c_str(), "wb");
+        if (!pReport)
+        {
+            cerr << "Failed to open the report file '" << strReportFile << "'" << endl;
+            return -1;
+        }
     }
 
     
@@ -503,12 +607,16 @@ int main(int argc, char** argv)
             {
                 cerr << "Refusing oversized file: " << strSearchPattern << " (" << ullSize
                      << " bytes, limit " << ullLimit << ")" << endl;
+                writeReportLine(pReport, "too-large", strSearchPattern, "");
+                if (pReport)
+                    fclose(pReport);
                 SFileCloseArchive(hArchive);
                 return -1;
             }
 
             tSearchResult r;
             r.strFullPath = strSearchPattern;
+            r.bTooLarge = false;
 
             searchResults.push_back(r);
         }
@@ -528,16 +636,16 @@ int main(int argc, char** argv)
                 cout << "Found files:" << endl;
 
                 do {
-                    if (ullMaxSize && findData.dwFileSize > ullMaxSize)
-                    {
-                        ++ulSkipped;
-                        continue;
-                    }
-
-                    cout << "  - " << findData.cFileName << endl;
-
+                    // Files over --max-size are left out of the list and not
+                    // extracted; they are kept only to be named in the report.
                     tSearchResult r;
                     r.strFullPath = findData.cFileName;
+                    r.bTooLarge = ullMaxSize && findData.dwFileSize > ullMaxSize;
+
+                    if (r.bTooLarge)
+                        ++ulSkipped;
+                    else
+                        cout << "  - " << findData.cFileName << endl;
 
                     searchResults.push_back(r);
                 } while (SFileFindNextFile(handle, &findData));
@@ -565,15 +673,39 @@ int main(int argc, char** argv)
             strDestination += "/";
 
         unsigned long long ullWritten = 0;
+        bool bTotalReached = false;
+
+        // Output paths (relative to --dest) written so far in this run. Two
+        // entries can map to one path (the same plain name in two folders
+        // without --fullpath, names that differ only in case with
+        // --lowercase, names that are equal once made safe); the later one is
+        // written next to it instead of over it (uniqueOutputPath).
+        set<string> writtenPaths;
 
         vector<tSearchResult>::iterator iter, iterEnd;
         for (iter = searchResults.begin(), iterEnd = searchResults.end(); iter != iterEnd; ++iter)
         {
-            if (ullMaxTotal && ullWritten >= ullMaxTotal)
+            if (iter->bTooLarge)
             {
+                writeReportLine(pReport, "too-large", iter->strFullPath, "");
+                continue;
+            }
+
+            if (!bTotalReached && ullMaxTotal && ullWritten >= ullMaxTotal)
+            {
+                bTotalReached = true;
+                unsigned long ulLeft = 0;
+                for (vector<tSearchResult>::iterator it = iter; it != iterEnd; ++it)
+                    if (!it->bTooLarge)
+                        ++ulLeft;
                 cerr << "Stopped after writing " << ullWritten << " bytes: --max-total reached, "
-                     << (iterEnd - iter) << " file(s) not extracted" << endl;
-                break;
+                     << ulLeft << " file(s) not extracted" << endl;
+            }
+
+            if (bTotalReached)
+            {
+                writeReportLine(pReport, "too-large", iter->strFullPath, "");
+                continue;
             }
 
             // The entry is written at a path made from its name that stays
@@ -583,6 +715,7 @@ int main(int argc, char** argv)
             if (strOutPath.empty())
             {
                 cerr << "Skipping unsafe file name: " << iter->strFullPath << endl;
+                writeReportLine(pReport, "skipped", iter->strFullPath, "");
                 continue;
             }
 
@@ -591,6 +724,13 @@ int main(int argc, char** argv)
 
             if (bLowerCase)
                 transform(strOutPath.begin(), strOutPath.end(), strOutPath.begin(), ::tolower);
+
+            const char* szStatus = "written";
+            if (writtenPaths.find(outputPathKey(strOutPath)) != writtenPaths.end())
+            {
+                strOutPath = uniqueOutputPath(strOutPath, writtenPaths);
+                szStatus = "renamed";
+            }
 
             string strDestName = strDestination + strOutPath;
 
@@ -620,8 +760,14 @@ int main(int argc, char** argv)
             if (!extractFileAnyLocale(hArchive, iter->strFullPath.c_str(), strDestName.c_str()))
             {
                 cerr << "Failed to extract the file '" << iter->strFullPath << "' in " << strDestName << endl;
+                writeReportLine(pReport, "failed", iter->strFullPath, "");
+                continue;
             }
-            else if (ullMaxTotal)
+
+            writtenPaths.insert(outputPathKey(strOutPath));
+            writeReportLine(pReport, szStatus, iter->strFullPath, strOutPath);
+
+            if (ullMaxTotal)
             {
                 struct stat st;
                 if (stat(strDestName.c_str(), &st) == 0)
@@ -631,6 +777,9 @@ int main(int argc, char** argv)
     }
 
     SFileCloseArchive(hArchive);
+
+    if (pReport && fclose(pReport) != 0)
+        cerr << "Failed to write the report file '" << strReportFile << "'" << endl;
 
     return 0;
 }
